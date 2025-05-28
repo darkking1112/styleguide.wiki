@@ -398,7 +398,247 @@ rtt.c
   * Device端计算RTT：RTT = rcv_ms_dev_final - snd_ms_initial。
   * RTT测量通常比单向延迟测量更准确，因为它不依赖于两端时钟的严格同步，仅依赖于单台设备时钟的稳定性。
 
-### 主要函数
+### 主要代码
+
+
+![image](https://github.com/user-attachments/assets/cbcf857f-c07a-457e-81a8-ae9d475eb509)
+![image](https://github.com/user-attachments/assets/9f28188e-ef26-4922-9d49-8e01a09d851a)
+![image](https://github.com/user-attachments/assets/8033651b-59d7-4249-80bb-7ccde5cd830a)
+
+#### 1. 程序概述
+
+这是一个用于测试基带设备之间网络延迟的RTT（Round Trip Time）工具。程序支持两种测试模式：
+- **NTP模式**：单向延迟测试
+- **RTT模式**：往返延迟测试
+
+#### 2. 核心数据结构
+
+##### 2.1 延迟统计结构
+```c
+typedef struct {
+    uint64_t threshold; // 延迟阈值（毫秒）
+    uint64_t stat;      // 统计计数
+} stats_t;
+```
+用于统计不同延迟区间的数据包分布：5ms、10ms、20ms、50ms和其他。
+
+##### 2.2 线程参数结构
+```c
+typedef struct {
+    int fd;                    // socket文件描述符
+    uint64_t recv_packet_size; // 接收包大小
+} thread_args_t;
+```
+用于RTT模式下传递给接收线程的参数。
+
+#### 3. 关键函数分析
+
+##### 3.1 设备初始化函数 `bb_open_ex()`
+**功能**：建立与基带设备的连接
+**流程**：
+1. 连接到本地基带主机（127.0.0.1:50000）
+2. 获取可用设备列表
+3. 打开第一个设备
+4. 设置MCS变化事件回调
+5. 返回设备句柄
+
+##### 3.2 数据读取函数 `datagram_read()`
+**功能**：从socket读取指定大小的数据
+**特点**：
+- 循环读取直到获得完整数据包
+- 支持程序中断退出
+- 错误处理机制
+
+##### 3.3 时间戳获取函数 `time_ms()`
+**功能**：获取当前时间戳（毫秒精度）
+**实现**：使用`gettimeofday()`系统调用
+
+#### 4. 测试模式详解
+
+##### 4.1 NTP模式（单向延迟测试）
+
+###### AP端（接收端）- `run_ap_ntp()`
+**工作流程**：
+1. 循环接收数据包
+2. 获取接收时间戳
+3. 从数据包中提取发送时间戳（偏移8字节）
+4. 计算延迟：接收时间 - 发送时间
+5. 按延迟区间统计
+6. 输出统计结果
+
+###### DEV端（发送端）- `run_dev_ntp()`
+**工作流程**：
+1. 计算发送参数（包数量、发送间隔）
+2. 循环发送数据包：
+   - 前8字节：包序号
+   - 8-16字节：发送时间戳
+3. 精确控制发送间隔
+4. 监控发送阻塞情况
+
+##### 4.2 RTT模式（往返延迟测试）
+
+###### AP端（中继端）- `run_ap_rtt()`
+**工作流程**：
+1. 接收数据包
+2. 解析包序号和发送时间戳
+3. 在16字节偏移处添加接收时间戳
+4. 返回数据包
+5. 统计单向延迟并记录日志
+
+###### DEV端（发送/接收端）- `run_dev_rtt()`
+**工作流程**：
+1. 创建接收线程
+2. 发送线程执行NTP发送逻辑
+3. 接收线程接收返回的数据包：
+   - 解析发送时间戳、远端接收时间戳
+   - 计算往返延迟
+   - 统计延迟分布
+4. 等待线程结束
+
+#### 5. 数据包格式
+
+##### NTP模式数据包结构
+```
++----------+----------+----------+
+| 包序号   | 发送时间戳 |  数据...  |
+| (8字节)  | (8字节)   |         |
++----------+----------+----------+
+```
+
+##### RTT模式数据包结构
+```
++----------+----------+----------+----------+
+| 包序号   | 发送时间戳 | 接收时间戳 |  数据... |
+| (8字节)  | (8字节)   | (8字节)   |         |
++----------+----------+----------+----------+
+```
+
+#### 6. 延迟统计机制
+
+程序将延迟分为5个区间进行统计：
+- **≤5ms**：优秀延迟
+- **≤10ms**：良好延迟  
+- **≤20ms**：可接受延迟
+- **≤50ms**：较高延迟
+- **>50ms**：超高延迟
+
+统计结果以百分比形式输出，便于分析网络性能。
+
+#### 7. 命令行参数
+
+| 参数 | 说明 | 取值 |
+|------|------|------|
+| -r/--role | 设备角色 | 0=AP(接收), 1=DEV(发送) |
+| -d/--duration | 测试持续时间 | 秒数 |
+| -t/--throughput | 吞吐量 | KB/s |
+| -e/--recvpacketsize | 接收包大小 | 字节数(16-8192) |
+| -s/--sendpacketsize | 发送包大小 | 字节数(16-8192) |
+| -m/--mode | 测试模式 | 0=NTP, 1=RTT |
+
+
+### 六、可能的改进
+
+### 1. **时间测量精度改进**
+
+- **微秒精度**：使用`gettimeofday()`的`tv_usec`字段
+- **纳秒精度**：使用`clock_gettime(CLOCK_MONOTONIC)`
+- **CPU周期精度**：使用`rdtsc`指令（x86平台）
+
+```c
+// 时间精度选择器
+typedef enum {
+    TIME_PRECISION_MS,  // 毫秒
+    TIME_PRECISION_US,  // 微秒
+    TIME_PRECISION_NS,  // 纳秒
+    TIME_PRECISION_CPU  // CPU周期
+} time_precision_e;
+
+static uint64_t get_timestamp(time_precision_e precision) {
+    switch (precision) {
+        case TIME_PRECISION_MS:  return time_ms_original();
+        case TIME_PRECISION_US:  return time_us();
+        case TIME_PRECISION_NS:  return time_ns();
+        case TIME_PRECISION_CPU: return time_cpu_cycles();
+        default: return time_ms_original();
+    }
+}
+
+// 时间差计算（考虑时钟回绕）
+static uint64_t time_diff(uint64_t start, uint64_t end, time_precision_e precision) {
+    if (end >= start) {
+        return end - start;
+    } else {
+        // 处理时钟回绕情况
+        switch (precision) {
+            case TIME_PRECISION_MS:
+                return (UINT64_MAX - start) + end + 1;
+            case TIME_PRECISION_US:
+            case TIME_PRECISION_NS:
+            case TIME_PRECISION_CPU:
+                return (UINT64_MAX - start) + end + 1;
+            default:
+                return 0;
+        }
+    }
+}
+```
+
+### 2. **数据包结构改进**
+
+- 支持多重时间戳（发送、接收、硬件时间戳）
+
+```c
+// 原始数据包头部（简单版本）
+typedef struct {
+    uint64_t sequence;      // 包序号
+    uint64_t send_time;     // 发送时间戳
+} packet_header_simple_t;
+
+// 改进的数据包头部（增强版本）
+typedef struct {
+    uint32_t magic;         // 魔数，用于包验证 (0xDEADBEEF)
+    uint16_t version;       // 协议版本
+    uint16_t flags;         // 标志位
+    uint64_t sequence;      // 包序号
+    uint64_t send_time_hw;  // 硬件时间戳（发送）
+    uint64_t send_time_sw;  // 软件时间戳（发送）
+    uint64_t recv_time_hw;  // 硬件时间戳（接收）
+    uint64_t recv_time_sw;  // 软件时间戳（接收）
+    uint32_t payload_size;  // 有效载荷大小
+    uint32_t checksum;      // 校验和
+} packet_header_enhanced_t;
+```
+
+### 3. **统计分析改进**
+
+- **抖动计算**：按RFC 3550标准计算网络抖动
+- **滑动窗口统计**：实时统计最近N个包的性能
+
+### 5. **代码结构改进**
+
+
+```c
+// 时间测量模块
+typedef struct {
+    time_precision_e precision;
+    uint64_t (*get_timestamp)(void);
+} timing_module_t;
+
+// 统计分析模块  
+typedef struct {
+    uint64_t samples[MAX_SAMPLES];
+    uint32_t count;
+    rtt_stats_t stats;
+} statistics_module_t;
+
+// 自适应控制模块
+typedef struct {
+    network_quality_e quality;
+    uint32_t interval_us;
+    uint32_t packet_size;
+} adaptive_module_t;
+```
+
 
 
 
