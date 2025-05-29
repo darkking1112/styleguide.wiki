@@ -1,3 +1,67 @@
+## 
+
+在github中CICD
+
+```
+name: Build fenti
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: # 手动触发
+
+jobs:
+  build:
+    runs-on: ubuntu-20.04 # 最新的ubuntu不支持python2，所以使用20.04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v2
+
+    - name: Set up environment
+      run: sudo apt-get update && sudo apt-get install -y build-essential python2
+
+    - name: Cache toolchain
+      uses: actions/cache@v3
+      with:
+        path: /opt/toolchain
+        key: ${{ runner.os }}-toolchain-${{ hashFiles('**/toolchain_version.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-toolchain-
+
+    - name: Download and extract toolchain V2.2.5
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: |
+        wget https://occ-oss-prod.oss-cn-hangzhou.aliyuncs.com/resource//1695022610810/Xuantie-900-gcc-elf-newlib-x86_64-V2.2.5-20220323.tar.gz -O /tmp/toolchain2.2.5.tar.gz
+        sudo mkdir -p /opt/toolchain
+        sudo tar -xzf /tmp/toolchain2.2.5.tar.gz -C /opt/toolchain
+
+    - name: Download and extract toolchain V2.6.1
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: |
+        wget https://occ-oss-prod.oss-cn-hangzhou.aliyuncs.com/resource//1695015854856/Xuantie-900-gcc-elf-newlib-x86_64-V2.6.1-20220906.tar.gz -O /tmp/toolchain2.6.1.tar.gz
+        sudo mkdir -p /opt/toolchain
+        sudo tar -xzf /tmp/toolchain2.6.1.tar.gz -C /opt/toolchain
+
+    - name: Run make_fenti.sh
+      run: |
+        chmod +x ./arprj/make_fenti.sh
+        cd arprj
+        ./make_fenti.sh
+
+    - name: Upload build results
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-fenti-results
+        path: |
+          ${{github.workspace}}/arprj/artosyn-upgrade-ar8030.img
+```
+
+
 ## 目录结构分析 （arsdk）
 
 1. arsdk/middlewares/ - 中间件层
